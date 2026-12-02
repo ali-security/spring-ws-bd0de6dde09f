@@ -25,7 +25,9 @@ import javax.xml.parsers.ParserConfigurationException;
 import javax.xml.transform.TransformerConfigurationException;
 
 import org.springframework.util.Assert;
+import org.springframework.util.unit.DataSize;
 import org.springframework.ws.WebServiceMessageFactory;
+import org.springframework.ws.support.BoundedInputStream;
 import org.springframework.xml.DocumentBuilderFactoryUtils;
 import org.springframework.xml.transform.TransformerObjectSupport;
 import org.w3c.dom.Document;
@@ -46,6 +48,8 @@ public class DomPoxMessageFactory extends TransformerObjectSupport implements We
 	private DocumentBuilderFactory documentBuilderFactory;
 
 	private String contentType = DEFAULT_CONTENT_TYPE;
+
+	private DataSize maxMessageSize = DEFAULT_MAX_MESSAGE_SIZE;
 
 	/**
 	 * Use default {@link DocumentBuilderFactory}.
@@ -90,6 +94,26 @@ public class DomPoxMessageFactory extends TransformerObjectSupport implements We
 		documentBuilderFactory.setExpandEntityReferences(expandEntityRef);
 	}
 
+	/**
+	 * Set the maximum message size allowed for incoming message. Defaults to {@link #DEFAULT_MAX_MESSAGE_SIZE}. Set to
+	 * {@code -1} for unlimited message size.
+	 *
+	 * @see #createWebServiceMessage(InputStream)
+	 */
+	public void setMaxMessageSize(DataSize maxMessageSize) {
+		this.maxMessageSize = maxMessageSize;
+	}
+
+	/**
+	 * Set the maximum message size allowed for incoming message, in bytes. Set to {@code -1} for unlimited message size.
+	 *
+	 * @param maxMessageBytes the maximum message size, in bytes
+	 * @see #setMaxMessageSize(DataSize)
+	 */
+	public void setMaxMessageBytes(long maxMessageBytes) {
+		setMaxMessageSize(DataSize.ofBytes(maxMessageBytes));
+	}
+
 	@Override
 	public DomPoxMessage createWebServiceMessage() {
 		try {
@@ -107,6 +131,9 @@ public class DomPoxMessageFactory extends TransformerObjectSupport implements We
 	public DomPoxMessage createWebServiceMessage(InputStream inputStream) throws IOException {
 		try {
 			DocumentBuilder documentBuilder = documentBuilderFactory.newDocumentBuilder();
+			if (!this.maxMessageSize.isNegative()) {
+				inputStream = new BoundedInputStream(inputStream, this.maxMessageSize);
+			}
 			Document request = documentBuilder.parse(inputStream);
 			return new DomPoxMessage(request, createTransformer(), contentType);
 		} catch (ParserConfigurationException ex) {

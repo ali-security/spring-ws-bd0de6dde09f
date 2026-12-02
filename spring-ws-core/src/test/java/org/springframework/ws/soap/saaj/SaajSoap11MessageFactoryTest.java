@@ -22,15 +22,22 @@ import jakarta.xml.soap.MessageFactory;
 import jakarta.xml.soap.SOAPConstants;
 import jakarta.xml.soap.SOAPMessage;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Map;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.util.unit.DataSize;
 import org.springframework.ws.WebServiceMessageFactory;
 import org.springframework.ws.soap.SoapMessage;
+import org.springframework.ws.soap.SoapMessageCreationException;
 import org.springframework.ws.soap.soap11.AbstractSoap11MessageFactoryTestCase;
 
 public class SaajSoap11MessageFactoryTest extends AbstractSoap11MessageFactoryTestCase {
@@ -53,5 +60,85 @@ public class SaajSoap11MessageFactoryTest extends AbstractSoap11MessageFactoryTe
 		String result = os.toString(StandardCharsets.UTF_8);
 
 		assertThat(result).startsWith("<?xml version=\"1.0\"");
+	}
+
+	@Test
+	public void maxMessageSizeExceededThrowsException() throws Exception {
+
+		SaajSoapMessageFactory factory = new SaajSoapMessageFactory(
+				MessageFactory.newInstance(SOAPConstants.SOAP_1_1_PROTOCOL));
+		factory.setMaxMessageSize(DataSize.ofBytes(100));
+		StringBuilder sb = new StringBuilder();
+		sb.append("<soapenv:Envelope xmlns:soapenv='http://schemas.xmlsoap.org/soap/envelope/'>");
+		sb.append("<soapenv:Body><test>");
+		for (int i = 0; i < 100; i++) {
+			sb.append("<item>AAAAAAAAAAAAAAAAAAAA</item>");
+		}
+		sb.append("</test></soapenv:Body></soapenv:Envelope>");
+		InputStream is = new ByteArrayInputStream(sb.toString().getBytes(StandardCharsets.UTF_8));
+
+		assertThatExceptionOfType(SoapMessageCreationException.class)
+				.isThrownBy(() -> factory.createWebServiceMessage(is))
+				.withStackTraceContaining("Maximum message size exceeded: 100B");
+	}
+
+	@Test
+	public void maxGzipDecompressedSizeExceededThrowsException() throws Exception {
+
+		SaajSoapMessageFactory factory = new SaajSoapMessageFactory(
+				MessageFactory.newInstance(SOAPConstants.SOAP_1_1_PROTOCOL));
+		factory.setMaxMessageSize(DataSize.ofBytes(100));
+		StringBuilder sb = new StringBuilder();
+		sb.append("<soapenv:Envelope xmlns:soapenv='http://schemas.xmlsoap.org/soap/envelope/'>");
+		sb.append("<soapenv:Body><test>");
+		for (int i = 0; i < 100; i++) {
+			sb.append("<item>AAAAAAAAAAAAAAAAAAAA</item>");
+		}
+		sb.append("</test></soapenv:Body></soapenv:Envelope>");
+
+		ByteArrayOutputStream baos = new ByteArrayOutputStream();
+		try (GZIPOutputStream gzipOut = new GZIPOutputStream(baos)) {
+			gzipOut.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+		}
+		InputStream is = new GZIPInputStream(new ByteArrayInputStream(baos.toByteArray()));
+
+		assertThatExceptionOfType(SoapMessageCreationException.class)
+				.isThrownBy(() -> factory.createWebServiceMessage(is))
+				.withStackTraceContaining("Maximum message size exceeded: 100B");
+	}
+
+	@Test
+	public void defaultMaxMessageSizeExceededThrowsException() throws Exception {
+
+		SaajSoapMessageFactory factory = new SaajSoapMessageFactory(
+				MessageFactory.newInstance(SOAPConstants.SOAP_1_1_PROTOCOL));
+		InputStream is = new ByteArrayInputStream(createOversizedContent(
+				"<soapenv:Envelope xmlns:soapenv='http://schemas.xmlsoap.org/soap/envelope/'><soapenv:Body><test>",
+				"</test></soapenv:Body></soapenv:Envelope>"));
+
+		assertThatExceptionOfType(SoapMessageCreationException.class)
+				.isThrownBy(() -> factory.createWebServiceMessage(is))
+				.withStackTraceContaining("Maximum message size exceeded");
+	}
+
+	@Test
+	public void maxMessageSizeCanBeSetInBytes() throws Exception {
+
+		SaajSoapMessageFactory factory = new SaajSoapMessageFactory(
+				MessageFactory.newInstance(SOAPConstants.SOAP_1_1_PROTOCOL));
+		factory.setMaxMessageBytes(2048);
+
+		assertThat(factory).hasFieldOrPropertyWithValue("maxMessageSize", DataSize.ofKilobytes(2));
+	}
+
+	private static byte[] createOversizedContent(String prefix, String suffix) {
+
+		byte[] start = prefix.getBytes(StandardCharsets.UTF_8);
+		byte[] end = suffix.getBytes(StandardCharsets.UTF_8);
+		byte[] content = new byte[(int) WebServiceMessageFactory.DEFAULT_MAX_MESSAGE_SIZE.toBytes() + 1024];
+		Arrays.fill(content, (byte) 'A');
+		System.arraycopy(start, 0, content, 0, start.length);
+		System.arraycopy(end, 0, content, content.length - end.length, end.length);
+		return content;
 	}
 }
