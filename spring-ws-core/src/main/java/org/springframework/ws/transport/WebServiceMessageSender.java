@@ -18,12 +18,15 @@ package org.springframework.ws.transport;
 
 import java.io.IOException;
 import java.net.URI;
+import java.util.function.Predicate;
 
+import org.springframework.util.Assert;
 import org.springframework.ws.WebServiceMessage;
 
 /**
  * Defines the methods for classes capable of sending and receiving {@link WebServiceMessage} instances across a
- * transport.
+ * transport. Also validates if a destination {@link URI} is supported, which is used both for expressing that the
+ * instance can handle the URI but that it is acceptable for a given {@link UriSource}.
  * <p>
  * The {@code WebServiceMessageSender} is basically a factory for {@link WebServiceConnection} objects.
  *
@@ -44,10 +47,126 @@ public interface WebServiceMessageSender {
 
 	/**
 	 * Does this {@link WebServiceMessageSender} support the supplied URI?
+	 * <p>
+	 * This checks whether the sender can handle the URI for application-controlled use. Destinations that may be
+	 * influenced by a remote peer are checked using {@link #supports(URI, UriSource)} with {@link UriSource#REMOTE}.
 	 *
 	 * @param uri the URI to be checked
 	 * @return {@code true} if this {@code WebServiceMessageSender} supports the supplied URI
 	 */
 	boolean supports(URI uri);
+
+	/**
+	 * Whether this sender supports the given URI for the supplied {@link UriSource}.
+	 * <p>
+	 * A URI is supported when this sender handles its transport <b>and</b> the configured {@link DestinationPolicy}
+	 * accepts it. When no policy is configured, {@link UriSource#APPLICATION} destinations are accepted and
+	 * {@link UriSource#REMOTE} destinations are rejected: only the application knows which peer-supplied destinations
+	 * are legitimate, so there is no safe default.
+	 * <p>
+	 * The default implementation delegates to {@link #supports(URI)}, irrespective of the {@code uriSource}.
+	 * Implementations that can be used to send messages to remote-influenced destinations should override this method
+	 * to validate such destinations.
+	 *
+	 * @param uri the URI to be checked
+	 * @param uriSource whether the URI is application-controlled or remote-influenced
+	 * @return {@code true} if this sender accepts the URI for that source
+	 */
+	default boolean supports(URI uri, UriSource uriSource) {
+		return supports(uri);
+	}
+
+	/**
+	 * Whether this sender is configured to accept destinations supplied by a remote peer at all.
+	 * <p>
+	 * Return {@code false} when the sender rejects every {@link UriSource#REMOTE} destination out of hand, typically
+	 * because no {@link DestinationPolicy} is configured.
+	 *
+	 * @return {@code false} if no remote destination can ever be accepted
+	 */
+	default boolean supportsRemoteDestinations() {
+		return true;
+	}
+
+	/**
+	 * Source of a destination URI.
+	 *
+	 */
+	enum UriSource {
+
+		/**
+		 * Destination chosen by the application (for example, a {@code WebServiceTemplate} endpoint URL).
+		 */
+		APPLICATION,
+
+		/**
+		 * Destination influenced by a remote peer (for example, WS-Addressing {@code ReplyTo} / {@code FaultTo} on a
+		 * server).
+		 */
+		REMOTE
+
+	}
+
+	/**
+	 * Description of a destination URI for validation, including its {@linkplain UriSource source}.
+	 *
+	 */
+	interface DestinationDescriptor {
+
+		/**
+		 * Return the URI.
+		 *
+		 * @return the URI
+		 */
+		URI uri();
+
+		/**
+		 * Return the origin of the URI.
+		 *
+		 * @return the source of the URI
+		 */
+		UriSource uriSource();
+
+	}
+
+	/**
+	 * Decides which destinations a sender may open a connection to.
+	 * <p>
+	 * A policy is <b>required</b> to send to a {@link UriSource#REMOTE} destination: when a sender has no policy, every
+	 * remote destination is rejected. Express the destinations that the application considers legitimate, ideally as
+	 * an explicit allowlist. Transport-specific factories are available to cover the common case and leave
+	 * {@link UriSource#APPLICATION} destinations untouched.
+	 * <p>
+	 * A policy is consulted for every destination, whatever its source, so a policy that only means to constrain
+	 * remote destinations should either check {@link DestinationDescriptor#uriSource()} or be built with
+	 * {@link #forRemoteDestinations(Predicate)}.
+	 *
+	 * @param <D> concrete descriptor type supplied by the sender implementation
+	 */
+	@FunctionalInterface
+	interface DestinationPolicy<D extends DestinationDescriptor> {
+
+		/**
+		 * Whether the given destination is acceptable.
+		 *
+		 * @param descriptor transport-specific view of the destination
+		 * @return whether the destination is acceptable
+		 */
+		boolean accept(D descriptor);
+
+		/**
+		 * Return a policy that applies the given predicate to {@link UriSource#REMOTE} destinations and accepts every
+		 * other destination.
+		 *
+		 * @param <D> concrete descriptor type supplied by the sender implementation
+		 * @param remotePolicy the predicate to apply to remote destinations
+		 * @return a policy that only constrains remote destinations
+		 */
+		static <D extends DestinationDescriptor> DestinationPolicy<D> forRemoteDestinations(Predicate<D> remotePolicy) {
+			Assert.notNull(remotePolicy, "'remotePolicy' must not be null");
+			return (descriptor) -> descriptor.uriSource() != UriSource.REMOTE || remotePolicy.test(descriptor);
+		}
+
+	}
 
 }

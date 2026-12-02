@@ -17,10 +17,13 @@
 package org.springframework.ws.soap.addressing.server;
 
 import java.io.IOException;
+import java.lang.reflect.Method;
 import java.net.URI;
 
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
+import org.springframework.aop.framework.AopProxyUtils;
+import org.springframework.core.Ordered;
 import org.springframework.util.Assert;
 import org.springframework.ws.context.MessageContext;
 import org.springframework.ws.soap.SoapHeaderElement;
@@ -32,6 +35,7 @@ import org.springframework.ws.soap.addressing.version.AddressingVersion;
 import org.springframework.ws.soap.server.SoapEndpointInterceptor;
 import org.springframework.ws.transport.WebServiceConnection;
 import org.springframework.ws.transport.WebServiceMessageSender;
+import org.springframework.ws.transport.WebServiceMessageSender.UriSource;
 
 /**
  * {@link SoapEndpointInterceptor} implementation that deals with WS-Addressing headers. Stateful, and instantiated by
@@ -40,7 +44,16 @@ import org.springframework.ws.transport.WebServiceMessageSender;
  * @author Arjen Poutsma
  * @since 1.5.0
  */
-class AddressingEndpointInterceptor implements SoapEndpointInterceptor {
+class AddressingEndpointInterceptor implements SoapEndpointInterceptor, Ordered {
+
+	/**
+	 * Default order for WS-Addressing support. Application endpoint interceptors should
+	 * usually be invoked after, so that addressing headers such as required-header checks
+	 * and message ID deduplication have been validated. Interceptors with no order or a
+	 * positive order can rely on the request being fully WS-Addressing-conformant. Use a
+	 * negative value to order an interceptor before WS-Addressing processing.
+	 */
+	public static final int DEFAULT_ORDER = 0;
 
 	private static final Log logger = LogFactory.getLog(AddressingEndpointInterceptor.class);
 
@@ -143,11 +156,12 @@ class AddressingEndpointInterceptor implements SoapEndpointInterceptor {
 					+ "] reply address; sending out-of-band reply [" + messageContext.getResponse() + "]");
 		}
 
+		URI address = replyEpr.getAddress();
 		boolean supported = false;
 		for (WebServiceMessageSender messageSender : messageSenders) {
-			if (messageSender.supports(replyEpr.getAddress())) {
+			if (acceptsRemoteDestination(messageSender, address)) {
 				supported = true;
-				try (WebServiceConnection connection = messageSender.createConnection(replyEpr.getAddress())) {
+				try (WebServiceConnection connection = messageSender.createConnection(address)) {
 					connection.send(messageContext.getResponse());
 					break;
 				} finally {
@@ -156,8 +170,44 @@ class AddressingEndpointInterceptor implements SoapEndpointInterceptor {
 			}
 		}
 		if (!supported && logger.isWarnEnabled()) {
-			logger.warn("Could not send out-of-band response to [" + replyEpr.getAddress() + "]. "
-					+ "Configure WebServiceMessageSenders which support this uri.");
+			logger.warn("Could not send out-of-band response to [" + replyEpr.getAddress()
+					+ "]: no configured WebServiceMessageSender accepts it. A sender supporting this transport "
+					+ "must be configured with a DestinationPolicy that allows this destination.");
+		}
+	}
+
+	/**
+	 * Whether the given sender accepts the given destination supplied by a remote peer. A sender that does not
+	 * implement {@link WebServiceMessageSender#supports(URI, UriSource)} itself cannot tell such a destination apart
+	 * from an application-controlled one, and therefore never accepts it.
+	 */
+	private static boolean acceptsRemoteDestination(WebServiceMessageSender messageSender, URI address) {
+		if (validatesRemoteDestinations(messageSender)) {
+			return messageSender.supports(address, UriSource.REMOTE);
+		}
+		if (logger.isWarnEnabled() && messageSender.supports(address)) {
+			logger.warn("Not sending out-of-band response to [" + address + "] with ["
+					+ messageSender.getClass().getName() + "]: this sender does not override supports(URI, UriSource) "
+					+ "and cannot validate destinations supplied by a remote peer.");
+		}
+		return false;
+	}
+
+	/**
+	 * Whether the given sender implements {@link WebServiceMessageSender#supports(URI, UriSource)} itself, rather than
+	 * inheriting the default implementation that ignores the {@link UriSource}. Only such a sender can validate a
+	 * {@link UriSource#REMOTE} destination such as a {@code wsa:ReplyTo} or {@code wsa:FaultTo} address.
+	 *
+	 * @param messageSender the sender to check, possibly a Spring AOP proxy
+	 * @return {@code true} if the sender validates destinations according to their {@link UriSource}
+	 */
+	static boolean validatesRemoteDestinations(WebServiceMessageSender messageSender) {
+		Class<?> senderClass = AopProxyUtils.ultimateTargetClass(messageSender);
+		try {
+			Method supports = senderClass.getMethod("supports", URI.class, UriSource.class);
+			return supports.getDeclaringClass() != WebServiceMessageSender.class;
+		} catch (NoSuchMethodException ex) {
+			return false;
 		}
 	}
 
@@ -167,6 +217,11 @@ class AddressingEndpointInterceptor implements SoapEndpointInterceptor {
 			logger.trace("Generated reply MessageID [" + responseMessageId + "] for [" + response + "]");
 		}
 		return responseMessageId;
+	}
+
+	@Override
+	public int getOrder() {
+		return DEFAULT_ORDER;
 	}
 
 	@Override

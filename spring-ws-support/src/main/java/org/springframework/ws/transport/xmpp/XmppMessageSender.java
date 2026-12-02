@@ -23,6 +23,7 @@ import java.util.UUID;
 import org.jivesoftware.smack.XMPPConnection;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.util.Assert;
+import org.springframework.ws.transport.AbstractWebServiceMessageSender;
 import org.springframework.ws.transport.WebServiceConnection;
 import org.springframework.ws.transport.WebServiceMessageSender;
 import org.springframework.ws.transport.xmpp.support.XmppTransportUtils;
@@ -33,12 +34,23 @@ import org.springframework.ws.transport.xmpp.support.XmppTransportUtils;
  * <p>
  * This message sender supports URI's of the following format: <blockquote> <tt><b>xmpp:</b></tt><i>to</i> </blockquote>
  * The <i>to</i> represents a Jabber ID.
+ * <p>
+ * Any {@code xmpp:} URI supplied by the application is accepted. A URI supplied by a {@linkplain UriSource#REMOTE
+ * remote} peer, such as a WS-Addressing {@code ReplyTo} or {@code FaultTo} address, is only accepted when a
+ * {@link DestinationPolicy DestinationPolicy} accepts it; without a policy, every remote destination is rejected. Use
+ * {@link XmppDestinationPolicies#allowedJabberIds(String...)} to state the Jabber IDs that remote destinations may
+ * target.
  *
  * @author Gildas Cuisinier
  * @author Arjen Poutsma
  * @since 2.0
  */
-public class XmppMessageSender implements WebServiceMessageSender, InitializingBean {
+public class XmppMessageSender extends AbstractWebServiceMessageSender<XmppDestinationDescriptor>
+		implements InitializingBean {
+
+	public XmppMessageSender() {
+		super((uri) -> uri.getScheme().equals(XmppTransportConstants.XMPP_URI_SCHEME));
+	}
 
 	/** Default timeout for receive operations: -1 indicates a blocking receive without timeout. */
 	public static final long DEFAULT_RECEIVE_TIMEOUT = -1;
@@ -90,8 +102,8 @@ public class XmppMessageSender implements WebServiceMessageSender, InitializingB
 	}
 
 	@Override
-	public boolean supports(URI uri) {
-		return uri.getScheme().equals(XmppTransportConstants.XMPP_URI_SCHEME);
+	protected XmppDestinationDescriptor createDescriptor(URI uri, WebServiceMessageSender.UriSource uriSource) {
+		return XmppDestinationDescriptor.of(uri, uriSource);
 	}
 
 	protected String createThread() {

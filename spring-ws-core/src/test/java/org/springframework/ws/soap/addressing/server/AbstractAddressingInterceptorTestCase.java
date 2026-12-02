@@ -20,11 +20,14 @@ import static org.assertj.core.api.Assertions.*;
 import static org.easymock.EasyMock.*;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Locale;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.ws.context.DefaultMessageContext;
 import org.springframework.ws.context.MessageContext;
 import org.springframework.ws.soap.SoapHeaderElement;
@@ -36,6 +39,8 @@ import org.springframework.ws.soap.saaj.SaajSoapMessage;
 import org.springframework.ws.soap.saaj.SaajSoapMessageFactory;
 import org.springframework.ws.transport.WebServiceConnection;
 import org.springframework.ws.transport.WebServiceMessageSender;
+import org.springframework.ws.transport.WebServiceMessageSender.UriSource;
+import org.springframework.ws.transport.http.AbstractHttpWebServiceMessageSender;
 
 public abstract class AbstractAddressingInterceptorTestCase extends AbstractWsAddressingTestCase {
 
@@ -207,7 +212,7 @@ public abstract class AbstractAddressingInterceptorTestCase extends AbstractWsAd
 		expect(strategyMock.newMessageId((SoapMessage) context.getResponse())).andReturn(messageId);
 
 		URI uri = new URI("http://example.com/business/client1");
-		expect(senderMock.supports(uri)).andReturn(true);
+		expect(senderMock.supports(eq(uri), eq(UriSource.REMOTE))).andReturn(true);
 		expect(senderMock.createConnection(uri)).andReturn(connectionMock);
 		connectionMock.send(response);
 		connectionMock.close();
@@ -222,8 +227,244 @@ public abstract class AbstractAddressingInterceptorTestCase extends AbstractWsAd
 		verify(strategyMock, senderMock, connectionMock);
 	}
 
+	@Test
+	public void testOutOfBandFaultTo() throws Exception {
+
+		WebServiceMessageSender senderMock = createMock(WebServiceMessageSender.class);
+
+		URI replyAction = new URI("urn:replyAction");
+		URI faultAction = new URI("urn:faultAction");
+		interceptor = new AddressingEndpointInterceptor(getVersion(), strategyMock,
+				new WebServiceMessageSender[] { senderMock }, replyAction, faultAction);
+
+		WebServiceConnection connectionMock = createMock(WebServiceConnection.class);
+
+		SaajSoapMessage valid = loadSaajMessage(getTestPath() + "/request-fault-to-mailto.xml");
+		MessageContext context = new DefaultMessageContext(valid, new SaajSoapMessageFactory(messageFactory));
+		SaajSoapMessage response = (SaajSoapMessage) context.getResponse();
+		response.getSoapBody().addServerOrReceiverFault("Error", Locale.ENGLISH);
+
+		URI messageId = new URI("uid:1234");
+		expect(strategyMock.newMessageId((SoapMessage) context.getResponse())).andReturn(messageId);
+
+		URI uri = new URI("mailto:client@example.com");
+		expect(senderMock.supports(eq(uri), eq(UriSource.REMOTE))).andReturn(true);
+		expect(senderMock.createConnection(uri)).andReturn(connectionMock);
+		connectionMock.send(response);
+		connectionMock.close();
+
+		replay(strategyMock, senderMock, connectionMock);
+
+		boolean result = interceptor.handleFault(context, null);
+
+		assertThat(result).isFalse();
+		assertThat(context.hasResponse()).isFalse();
+
+		verify(strategyMock, senderMock, connectionMock);
+	}
+
+	@Test
+	public void testOutOfBandReplyToLinkLocalAddressIsNotSentWithHttpSender() throws Exception {
+
+		List<URI> connections = new ArrayList<>();
+		AbstractHttpWebServiceMessageSender httpSender = new AbstractHttpWebServiceMessageSender() {
+
+			@Override
+			public WebServiceConnection createConnection(URI uri) {
+				connections.add(uri);
+				throw new IllegalStateException("Unexpected out-of-band connection to [" + uri + "]");
+			}
+		};
+
+		URI replyAction = new URI("urn:replyAction");
+		URI faultAction = new URI("urn:faultAction");
+		interceptor = new AddressingEndpointInterceptor(getVersion(), strategyMock,
+				new WebServiceMessageSender[] { httpSender }, replyAction, faultAction);
+
+		SaajSoapMessage request = loadSaajMessage(getTestPath() + "/request-reply-to-link-local.xml");
+		MessageContext context = new DefaultMessageContext(request, new SaajSoapMessageFactory(messageFactory));
+		SaajSoapMessage response = (SaajSoapMessage) context.getResponse();
+
+		URI messageId = new URI("uid:1234");
+		expect(strategyMock.newMessageId((SoapMessage) context.getResponse())).andReturn(messageId);
+
+		replay(strategyMock);
+
+		boolean result = interceptor.handleResponse(context, null);
+
+		assertThat(result).isFalse();
+		assertThat(connections).isEmpty();
+		assertThat(context.hasResponse()).isTrue();
+		assertThat(context.getResponse()).isSameAs(response);
+
+		verify(strategyMock);
+	}
+
+	@Test
+	public void testOutOfBandReplyToIsNotSentWithSenderThatDoesNotValidateRemoteDestinations() throws Exception {
+
+		LegacyMessageSender legacySender = new LegacyMessageSender();
+
+		URI replyAction = new URI("urn:replyAction");
+		URI faultAction = new URI("urn:faultAction");
+		interceptor = new AddressingEndpointInterceptor(getVersion(), strategyMock,
+				new WebServiceMessageSender[] { legacySender }, replyAction, faultAction);
+
+		SaajSoapMessage request = loadSaajMessage(getTestPath() + "/valid.xml");
+		MessageContext context = new DefaultMessageContext(request, new SaajSoapMessageFactory(messageFactory));
+		SaajSoapMessage response = (SaajSoapMessage) context.getResponse();
+
+		URI messageId = new URI("uid:1234");
+		expect(strategyMock.newMessageId((SoapMessage) context.getResponse())).andReturn(messageId);
+
+		replay(strategyMock);
+
+		boolean result = interceptor.handleResponse(context, null);
+
+		assertThat(result).isFalse();
+		assertThat(legacySender.connections).isEmpty();
+		assertThat(context.hasResponse()).isTrue();
+		assertThat(context.getResponse()).isSameAs(response);
+
+		verify(strategyMock);
+	}
+
+	@Test
+	public void testOutOfBandFaultToIsNotSentWithSenderThatDoesNotValidateRemoteDestinations() throws Exception {
+
+		LegacyMessageSender legacySender = new LegacyMessageSender();
+
+		URI replyAction = new URI("urn:replyAction");
+		URI faultAction = new URI("urn:faultAction");
+		interceptor = new AddressingEndpointInterceptor(getVersion(), strategyMock,
+				new WebServiceMessageSender[] { legacySender }, replyAction, faultAction);
+
+		SaajSoapMessage request = loadSaajMessage(getTestPath() + "/request-fault-to-mailto.xml");
+		MessageContext context = new DefaultMessageContext(request, new SaajSoapMessageFactory(messageFactory));
+		SaajSoapMessage response = (SaajSoapMessage) context.getResponse();
+		response.getSoapBody().addServerOrReceiverFault("Error", Locale.ENGLISH);
+
+		URI messageId = new URI("uid:1234");
+		expect(strategyMock.newMessageId((SoapMessage) context.getResponse())).andReturn(messageId);
+
+		replay(strategyMock);
+
+		boolean result = interceptor.handleFault(context, null);
+
+		assertThat(result).isFalse();
+		assertThat(legacySender.connections).isEmpty();
+		assertThat(context.hasResponse()).isTrue();
+		assertThat(context.getResponse()).isSameAs(response);
+
+		verify(strategyMock);
+	}
+
+	@Test
+	public void testOutOfBandReplyToIsNotSentWithProxiedSenderThatDoesNotValidateRemoteDestinations()
+			throws Exception {
+
+		LegacyMessageSender legacySender = new LegacyMessageSender();
+		WebServiceMessageSender proxiedSender = (WebServiceMessageSender) new ProxyFactory(legacySender).getProxy();
+
+		URI replyAction = new URI("urn:replyAction");
+		URI faultAction = new URI("urn:faultAction");
+		interceptor = new AddressingEndpointInterceptor(getVersion(), strategyMock,
+				new WebServiceMessageSender[] { proxiedSender }, replyAction, faultAction);
+
+		SaajSoapMessage request = loadSaajMessage(getTestPath() + "/valid.xml");
+		MessageContext context = new DefaultMessageContext(request, new SaajSoapMessageFactory(messageFactory));
+		SaajSoapMessage response = (SaajSoapMessage) context.getResponse();
+
+		URI messageId = new URI("uid:1234");
+		expect(strategyMock.newMessageId((SoapMessage) context.getResponse())).andReturn(messageId);
+
+		replay(strategyMock);
+
+		boolean result = interceptor.handleResponse(context, null);
+
+		assertThat(result).isFalse();
+		assertThat(legacySender.connections).isEmpty();
+		assertThat(context.hasResponse()).isTrue();
+		assertThat(context.getResponse()).isSameAs(response);
+
+		verify(strategyMock);
+	}
+
+	@Test
+	public void testOutOfBandReplyToIsSentWithSenderThatValidatesRemoteDestinations() throws Exception {
+
+		WebServiceConnection connectionMock = createMock(WebServiceConnection.class);
+		List<URI> connections = new ArrayList<>();
+		List<UriSource> uriSources = new ArrayList<>();
+		WebServiceMessageSender validatingSender = new WebServiceMessageSender() {
+
+			@Override
+			public WebServiceConnection createConnection(URI uri) {
+				connections.add(uri);
+				return connectionMock;
+			}
+
+			@Override
+			public boolean supports(URI uri) {
+				return true;
+			}
+
+			@Override
+			public boolean supports(URI uri, UriSource uriSource) {
+				uriSources.add(uriSource);
+				return true;
+			}
+		};
+
+		URI replyAction = new URI("urn:replyAction");
+		URI faultAction = new URI("urn:faultAction");
+		interceptor = new AddressingEndpointInterceptor(getVersion(), strategyMock,
+				new WebServiceMessageSender[] { validatingSender }, replyAction, faultAction);
+
+		SaajSoapMessage request = loadSaajMessage(getTestPath() + "/valid.xml");
+		MessageContext context = new DefaultMessageContext(request, new SaajSoapMessageFactory(messageFactory));
+		SaajSoapMessage response = (SaajSoapMessage) context.getResponse();
+
+		URI messageId = new URI("uid:1234");
+		expect(strategyMock.newMessageId((SoapMessage) context.getResponse())).andReturn(messageId);
+		connectionMock.send(response);
+		connectionMock.close();
+
+		replay(strategyMock, connectionMock);
+
+		boolean result = interceptor.handleResponse(context, null);
+
+		assertThat(result).isFalse();
+		assertThat(uriSources).containsExactly(UriSource.REMOTE);
+		assertThat(connections).containsExactly(new URI("http://example.com/business/client1"));
+		assertThat(context.hasResponse()).isFalse();
+
+		verify(strategyMock, connectionMock);
+	}
+
 	protected abstract AddressingVersion getVersion();
 
 	protected abstract String getTestPath();
+
+	/**
+	 * {@link WebServiceMessageSender} that only implements {@link WebServiceMessageSender#supports(URI)}, as senders
+	 * written against an earlier version of the interface do, and accepts every URI.
+	 */
+	static class LegacyMessageSender implements WebServiceMessageSender {
+
+		final List<URI> connections = new ArrayList<>();
+
+		@Override
+		public WebServiceConnection createConnection(URI uri) {
+			this.connections.add(uri);
+			throw new IllegalStateException("Unexpected out-of-band connection to [" + uri + "]");
+		}
+
+		@Override
+		public boolean supports(URI uri) {
+			return true;
+		}
+
+	}
 
 }

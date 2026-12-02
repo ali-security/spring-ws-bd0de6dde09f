@@ -63,6 +63,14 @@ public class MockWebServiceMessageSender implements WebServiceMessageSender {
 		return true;
 	}
 
+	/**
+	 * Always returns {@code true}.
+	 */
+	@Override
+	public boolean supports(URI uri, UriSource uriSource) {
+		return true;
+	}
+
 	MockSenderConnection expectNewConnection() {
 		Assert.state(connectionIterator == null, "Can not expect another connection, the test is already underway");
 		MockSenderConnection connection = new MockSenderConnection();

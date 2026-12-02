@@ -51,6 +51,7 @@ import org.springframework.ws.soap.saaj.SaajSoapMessage;
 import org.springframework.ws.soap.saaj.SaajSoapMessageFactory;
 import org.springframework.ws.transport.FaultAwareWebServiceConnection;
 import org.springframework.ws.transport.WebServiceConnection;
+import org.springframework.ws.transport.WebServiceMessageSender.UriSource;
 import org.springframework.ws.transport.support.FreePortScanner;
 import org.springframework.xml.transform.StringResult;
 import org.springframework.xml.transform.StringSource;
@@ -128,6 +129,7 @@ public abstract class AbstractHttpWebServiceMessageSenderIntegrationTestCase<T e
 	@Test
 	public void testSupports() {
 		assertThat(messageSender.supports(connectionUri)).isTrue();
+		assertThat(messageSender.supports(connectionUri, UriSource.APPLICATION)).isTrue();
 	}
 
 	@Test

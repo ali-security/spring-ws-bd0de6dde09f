@@ -28,6 +28,7 @@ import java.util.Properties;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.util.Assert;
 import org.springframework.ws.WebServiceMessageFactory;
+import org.springframework.ws.transport.AbstractWebServiceMessageSender;
 import org.springframework.ws.transport.WebServiceConnection;
 import org.springframework.ws.transport.WebServiceMessageSender;
 import org.springframework.ws.transport.mail.monitor.PollingMonitoringStrategy;
@@ -63,12 +64,19 @@ import org.springframework.ws.transport.mail.support.MailTransportUtils;
  * Some examples of email URIs are: <blockquote><tt>mailto:john@example.com</tt><br>
  * <tt>mailto:john@example.com@?subject=SOAP%20Test</tt><br>
  * </blockquote>
+ * <p>
+ * Any {@code mailto:} URI supplied by the application is accepted. A URI supplied by a {@linkplain UriSource#REMOTE
+ * remote} peer, such as a WS-Addressing {@code ReplyTo} or {@code FaultTo} address, is only accepted when a
+ * {@link DestinationPolicy DestinationPolicy} accepts it; without a policy, every remote destination is rejected. Use
+ * {@link MailDestinationPolicies#allowedRecipients(String...)} to state the mailboxes that remote destinations may
+ * target.
  *
  * @author Arjen Poutsma
  * @see <a href="http://www.ietf.org/rfc/rfc2368.txt">The mailto URL scheme</a>
  * @since 1.5.0
  */
-public class MailMessageSender implements WebServiceMessageSender, InitializingBean {
+public class MailMessageSender extends AbstractWebServiceMessageSender<MailDestinationDescriptor>
+		implements InitializingBean {
 
 	/**
 	 * Default timeout for receive operations. Set to 1000 * 60 milliseconds (i.e. 1 minute).
@@ -84,6 +92,10 @@ public class MailMessageSender implements WebServiceMessageSender, InitializingB
 	private URLName transportUri;
 
 	private InternetAddress from;
+
+	public MailMessageSender() {
+		super((uri) -> uri.getScheme().equals(MailTransportConstants.MAIL_URI_SCHEME));
+	}
 
 	/**
 	 * Sets the from address to use when sending request messages.
@@ -172,7 +184,8 @@ public class MailMessageSender implements WebServiceMessageSender, InitializingB
 	}
 
 	@Override
-	public boolean supports(URI uri) {
-		return uri.getScheme().equals(MailTransportConstants.MAIL_URI_SCHEME);
+	protected MailDestinationDescriptor createDescriptor(URI uri, UriSource uriSource) {
+		return MailDestinationDescriptor.of(uri, uriSource);
 	}
+
 }

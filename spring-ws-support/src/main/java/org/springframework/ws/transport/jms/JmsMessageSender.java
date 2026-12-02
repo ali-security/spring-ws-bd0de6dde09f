@@ -18,6 +18,7 @@ package org.springframework.ws.transport.jms;
 
 import java.io.IOException;
 import java.net.URI;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import jakarta.jms.Connection;
 import jakarta.jms.ConnectionFactory;
@@ -25,6 +26,7 @@ import jakarta.jms.Destination;
 import jakarta.jms.JMSException;
 import jakarta.jms.Message;
 import jakarta.jms.Session;
+import org.apache.commons.logging.Log;
 import org.springframework.jms.connection.ConnectionFactoryUtils;
 import org.springframework.jms.core.MessagePostProcessor;
 import org.springframework.jms.support.JmsUtils;
@@ -83,6 +85,14 @@ import org.springframework.ws.transport.jms.support.JmsTransportUtils;
  * <tt>jms:SomeTopic?priority=3&deliveryMode=NON_PERSISTENT</tt><br>
  * <tt>jms:RequestQueue?replyToName=ResponseQueueName</tt><br>
  * <tt>jms:Queue?messageType=TEXT_MESSAGE</blockquote>
+ * <p>
+ * Any {@code jms:} URI supplied by the application is accepted. A URI supplied by a {@linkplain UriSource#REMOTE
+ * remote} peer, such as a WS-Addressing {@code ReplyTo} or {@code FaultTo} address, is only accepted when a
+ * {@link DestinationPolicy DestinationPolicy} accepts it; without a policy, every remote destination is rejected. Use
+ * {@link JmsDestinationPolicies#allowedDestinationNames(String...)} for the common case. Remember that both the
+ * destination name and the {@code replyToName} are handed to the {@link #getDestinationResolver() destination
+ * resolver}, so a policy has to constrain both. That matters most when the resolver performs a JNDI lookup, as it then
+ * treats either name as a lookup key.
  *
  * @author Arjen Poutsma
  * @see <a href="http://tools.ietf.org/id/draft-merrick-jms-iri-00.txt">IRI Scheme for Java(tm) Message Service 1.0</a>
@@ -101,6 +111,10 @@ public class JmsMessageSender extends JmsDestinationAccessor implements WebServi
 	private String textMessageEncoding = DEFAULT_TEXT_MESSAGE_ENCODING;
 
 	private MessagePostProcessor postProcessor;
+
+	private DestinationPolicy<JmsDestinationDescriptor> destinationPolicy;
+
+	private final DestinationPolicy<JmsDestinationDescriptor> fallbackDestinationPolicy = new FallbackDestinationPolicy();
 
 	/**
 	 * Create a new {@code JmsMessageSender}
@@ -144,6 +158,19 @@ public class JmsMessageSender extends JmsDestinationAccessor implements WebServi
 		this.postProcessor = postProcessor;
 	}
 
+	/**
+	 * Set the {@link DestinationPolicy} that decides which destinations this sender may
+	 * open a connection to.
+	 * <p>
+	 * A policy is required to send to a {@link UriSource#REMOTE} destination, such as a
+	 * WS-Addressing {@code ReplyTo} or {@code FaultTo} address: when none is configured,
+	 * every remote destination is rejected.
+	 * @param destinationPolicy the policy to apply
+	 */
+	public void setDestinationPolicy(DestinationPolicy<JmsDestinationDescriptor> destinationPolicy) {
+		this.destinationPolicy = destinationPolicy;
+	}
+
 	@Override
 	public WebServiceConnection createConnection(URI uri) throws IOException {
 		Connection jmsConnection = null;
@@ -176,6 +203,21 @@ public class JmsMessageSender extends JmsDestinationAccessor implements WebServi
 		return uri.getScheme().equals(JmsTransportConstants.JMS_URI_SCHEME);
 	}
 
+	@Override
+	public boolean supports(URI uri, UriSource uriSource) {
+		if (!supports(uri)) {
+			return false;
+		}
+		DestinationPolicy<JmsDestinationDescriptor> destinationPolicyToUse = (this.destinationPolicy != null)
+				? this.destinationPolicy : this.fallbackDestinationPolicy;
+		return destinationPolicyToUse.accept(JmsDestinationDescriptor.of(uri, uriSource));
+	}
+
+	@Override
+	public boolean supportsRemoteDestinations() {
+		return this.destinationPolicy != null;
+	}
+
 	private Destination resolveRequestDestination(Session session, URI uri) throws JMSException {
 		return resolveDestinationName(session, JmsTransportUtils.getDestinationName(uri));
 	}
@@ -193,6 +235,36 @@ public class JmsMessageSender extends JmsDestinationAccessor implements WebServi
 			return session.createTextMessage();
 		} else {
 			throw new IllegalArgumentException("Invalid message type [" + messageType + "].");
+		}
+
+	}
+
+	private final class FallbackDestinationPolicy implements DestinationPolicy<JmsDestinationDescriptor> {
+
+		private final AtomicBoolean missingDestinationPolicyLogged = new AtomicBoolean();
+
+		@Override
+		public boolean accept(JmsDestinationDescriptor descriptor) {
+			if (descriptor.uriSource() == UriSource.REMOTE) {
+				logMissingDestinationPolicy(descriptor.uri());
+				return false;
+			}
+			return true;
+		}
+
+		private void logMissingDestinationPolicy(URI uri) {
+			Log loggerToUse = JmsMessageSender.this.logger;
+			String senderClassName = JmsMessageSender.this.getClass().getName();
+			if (this.missingDestinationPolicyLogged.compareAndSet(false, true)) {
+				loggerToUse.warn("Rejected remote destination [" + uri + "]: no DestinationPolicy is configured on "
+						+ senderClassName + ", so every destination supplied by a remote peer is rejected. "
+						+ "Call setDestinationPolicy with an explicit allowlist of the destinations that out-of-band "
+						+ "replies may target. Further rejections are logged at debug level.");
+			}
+			else if (loggerToUse.isDebugEnabled()) {
+				loggerToUse.debug("Rejected remote destination [" + uri + "]: no DestinationPolicy is configured on "
+						+ senderClassName);
+			}
 		}
 
 	}

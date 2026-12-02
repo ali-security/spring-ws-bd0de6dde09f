@@ -16,6 +16,8 @@
 
 package org.springframework.ws.server.endpoint.interceptor;
 
+import org.springframework.aop.framework.AopProxyUtils;
+import org.springframework.core.Ordered;
 import org.springframework.util.Assert;
 import org.springframework.ws.WebServiceMessage;
 import org.springframework.ws.context.MessageContext;
@@ -25,11 +27,34 @@ import org.springframework.ws.server.SmartEndpointInterceptor;
 /**
  * Implementation of the {@link SmartEndpointInterceptor} interface that delegates to a delegate
  * {@link EndpointInterceptor}.
+ * <p>
+ * If the target {@link EndpointInterceptor} does not implement {@link Ordered}, a default order is applied
+ * ({@value #DEFAULT_ORDER}), or {@value #WS_SECURITY_ORDER} if the target is a WS-Security interceptor.
  *
  * @author Arjen Poutsma
+ * @author Stephane Nicoll
  * @since 2.0
  */
-public class DelegatingSmartEndpointInterceptor implements SmartEndpointInterceptor {
+public class DelegatingSmartEndpointInterceptor implements SmartEndpointInterceptor, Ordered {
+
+	/**
+	 * Default order for {@link SmartEndpointInterceptor} instances managed by this class that do not implement
+	 * {@link Ordered} themselves.
+	 *
+	 * @since 3.1.9
+	 */
+	public static final int DEFAULT_ORDER = 100;
+
+	/**
+	 * Order applied to a WS-Security interceptor, a subclass of
+	 * {@code org.springframework.ws.soap.security.AbstractWsSecurityInterceptor}, that does not implement
+	 * {@link Ordered} itself. The {@code spring-ws-security} jar in use then lacks the ordering that the CVE-2026-40999
+	 * fix gives that class, so it is applied here, in {@code spring-ws-core}. WS-Security therefore runs before the
+	 * WS-Addressing interceptor (order {@code 0}).
+	 */
+	public static final int WS_SECURITY_ORDER = -200;
+
+	private static final String WS_SECURITY_INTERCEPTOR_CLASS_NAME = "org.springframework.ws.soap.security.AbstractWsSecurityInterceptor";
 
 	private final EndpointInterceptor delegate;
 
@@ -50,6 +75,36 @@ public class DelegatingSmartEndpointInterceptor implements SmartEndpointIntercep
 	 */
 	public EndpointInterceptor getDelegate() {
 		return delegate;
+	}
+
+	@Override
+	public int getOrder() {
+		if (this.delegate instanceof Ordered) {
+			return ((Ordered) this.delegate).getOrder();
+		}
+		if (isWsSecurityInterceptor(this.delegate)) {
+			return WS_SECURITY_ORDER;
+		}
+		return DEFAULT_ORDER;
+	}
+
+	/**
+	 * Returns whether the given interceptor is a WS-Security interceptor, that is an instance of a subclass of
+	 * {@code org.springframework.ws.soap.security.AbstractWsSecurityInterceptor}. The class is recognised by name, so
+	 * that {@code spring-ws-core} needs no dependency on {@code spring-ws-security}.
+	 *
+	 * @param interceptor the interceptor to check, possibly a Spring AOP proxy
+	 * @return {@code true} if the interceptor is a WS-Security interceptor
+	 */
+	public static boolean isWsSecurityInterceptor(Object interceptor) {
+		Class<?> interceptorClass = AopProxyUtils.ultimateTargetClass(interceptor);
+		while (interceptorClass != null) {
+			if (WS_SECURITY_INTERCEPTOR_CLASS_NAME.equals(interceptorClass.getName())) {
+				return true;
+			}
+			interceptorClass = interceptorClass.getSuperclass();
+		}
+		return false;
 	}
 
 	/**

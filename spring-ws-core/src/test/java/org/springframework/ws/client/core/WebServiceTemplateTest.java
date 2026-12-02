@@ -40,6 +40,7 @@ import org.springframework.ws.context.MessageContext;
 import org.springframework.ws.transport.FaultAwareWebServiceConnection;
 import org.springframework.ws.transport.WebServiceConnection;
 import org.springframework.ws.transport.WebServiceMessageSender;
+import org.springframework.ws.transport.WebServiceMessageSender.UriSource;
 import org.springframework.xml.transform.StringResult;
 import org.springframework.xml.transform.StringSource;
 
@@ -71,6 +72,14 @@ public class WebServiceTemplateTest {
 			public boolean supports(URI uri) {
 
 				assertThat(uri).isEqualTo(expectedUri);
+				return true;
+			}
+
+			@Override
+			public boolean supports(URI uri, UriSource uriSource) {
+
+				assertThat(uri).isEqualTo(expectedUri);
+				assertThat(uriSource).isEqualTo(UriSource.APPLICATION);
 				return true;
 			}
 		});
@@ -310,6 +319,14 @@ public class WebServiceTemplateTest {
 				assertThat(uri).isEqualTo(customUri);
 				return true;
 			}
+
+			@Override
+			public boolean supports(URI uri, UriSource uriSource) {
+
+				assertThat(uri).isEqualTo(customUri);
+				assertThat(uriSource).isEqualTo(UriSource.APPLICATION);
+				return true;
+			}
 		});
 		WebServiceMessageCallback requestCallback = mock(WebServiceMessageCallback.class);
 		requestCallback.doWithMessage(isA(WebServiceMessage.class));
@@ -428,6 +445,14 @@ public class WebServiceTemplateTest {
 			public boolean supports(URI uri) {
 
 				assertThat(uri).isEqualTo(providerUri);
+				return true;
+			}
+
+			@Override
+			public boolean supports(URI uri, UriSource uriSource) {
+
+				assertThat(uri).isEqualTo(providerUri);
+				assertThat(uriSource).isEqualTo(UriSource.APPLICATION);
 				return true;
 			}
 		});
