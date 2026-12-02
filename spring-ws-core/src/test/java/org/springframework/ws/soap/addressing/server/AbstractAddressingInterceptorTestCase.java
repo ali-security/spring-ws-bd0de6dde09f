@@ -219,9 +219,10 @@ public abstract class AbstractAddressingInterceptorTestCase extends AbstractWsAd
 
 		replay(strategyMock, senderMock, connectionMock);
 
-		boolean result = interceptor.handleResponse(context, null);
+		assertThat(interceptor.handleResponse(context, null)).isTrue();
+		assertThat(context.hasResponse()).isTrue();
 
-		assertThat(result).isFalse();
+		interceptor.afterCompletion(context, null, null);
 		assertThat(context.hasResponse()).isFalse();
 
 		verify(strategyMock, senderMock, connectionMock);
@@ -255,12 +256,110 @@ public abstract class AbstractAddressingInterceptorTestCase extends AbstractWsAd
 
 		replay(strategyMock, senderMock, connectionMock);
 
-		boolean result = interceptor.handleFault(context, null);
+		assertThat(interceptor.handleFault(context, null)).isTrue();
+		assertThat(context.hasResponse()).isTrue();
 
-		assertThat(result).isFalse();
+		interceptor.afterCompletion(context, null, null);
 		assertThat(context.hasResponse()).isFalse();
-
 		verify(strategyMock, senderMock, connectionMock);
+	}
+
+	@Test
+	void outOfBandReplyIsSentOnlyAfterResponseChainCompletes() throws Exception {
+
+		WebServiceMessageSender senderMock = createMock(WebServiceMessageSender.class);
+
+		URI replyAction = new URI("urn:replyAction");
+		URI faultAction = new URI("urn:replyAction");
+		interceptor = new AddressingEndpointInterceptor(getVersion(), strategyMock,
+				new WebServiceMessageSender[] { senderMock }, replyAction, faultAction);
+
+		WebServiceConnection connectionMock = createMock(WebServiceConnection.class);
+
+		SaajSoapMessage valid = loadSaajMessage(getTestPath() + "/valid.xml");
+		MessageContext context = new DefaultMessageContext(valid, new SaajSoapMessageFactory(messageFactory));
+		SaajSoapMessage response = (SaajSoapMessage) context.getResponse();
+
+		URI messageId = new URI("uid:1234");
+		expect(strategyMock.newMessageId((SoapMessage) context.getResponse())).andReturn(messageId);
+
+		URI uri = new URI("http://example.com/business/client1");
+		expect(senderMock.supports(eq(uri), eq(UriSource.REMOTE))).andReturn(true);
+		expect(senderMock.createConnection(uri)).andReturn(connectionMock);
+		connectionMock.send(same(response));
+		connectionMock.close();
+
+		replay(strategyMock, senderMock, connectionMock);
+
+		assertThat(interceptor.handleResponse(context, null)).isTrue();
+		assertThat(context.hasResponse()).isTrue();
+
+		interceptor.afterCompletion(context, null, null);
+		assertThat(context.hasResponse()).isFalse();
+		verify(strategyMock, senderMock, connectionMock);
+	}
+
+	@Test
+	void outOfBandReplyIsNotSentWhenResponseIsClearedByResponseChain() throws Exception {
+
+		WebServiceMessageSender senderMock = createMock(WebServiceMessageSender.class);
+
+		URI replyAction = new URI("urn:replyAction");
+		URI faultAction = new URI("urn:faultAction");
+		interceptor = new AddressingEndpointInterceptor(getVersion(), strategyMock,
+				new WebServiceMessageSender[] { senderMock }, replyAction, faultAction);
+
+		SaajSoapMessage valid = loadSaajMessage(getTestPath() + "/valid.xml");
+		MessageContext context = new DefaultMessageContext(valid, new SaajSoapMessageFactory(messageFactory));
+
+		URI messageId = new URI("uid:1234");
+		expect(strategyMock.newMessageId((SoapMessage) context.getResponse())).andReturn(messageId);
+
+		URI uri = new URI("http://example.com/business/client1");
+		expect(senderMock.supports(eq(uri), eq(UriSource.REMOTE))).andReturn(true);
+
+		replay(strategyMock, senderMock);
+
+		assertThat(interceptor.handleResponse(context, null)).isTrue();
+
+		// an interceptor ordered before WS-Addressing, such as a WS-Security interceptor that could not secure the
+		// response, discards it: nothing must be sent out-of-band
+		context.clearResponse();
+
+		interceptor.afterCompletion(context, null, null);
+		assertThat(context.hasResponse()).isFalse();
+		verify(strategyMock, senderMock);
+	}
+
+	@Test
+	void outOfBandReplyIsNotSentWhenResponseChainFails() throws Exception {
+
+		WebServiceMessageSender senderMock = createMock(WebServiceMessageSender.class);
+
+		URI replyAction = new URI("urn:replyAction");
+		URI faultAction = new URI("urn:faultAction");
+		interceptor = new AddressingEndpointInterceptor(getVersion(), strategyMock,
+				new WebServiceMessageSender[] { senderMock }, replyAction, faultAction);
+
+		SaajSoapMessage valid = loadSaajMessage(getTestPath() + "/valid.xml");
+		MessageContext context = new DefaultMessageContext(valid, new SaajSoapMessageFactory(messageFactory));
+		SaajSoapMessage response = (SaajSoapMessage) context.getResponse();
+
+		URI messageId = new URI("uid:1234");
+		expect(strategyMock.newMessageId((SoapMessage) context.getResponse())).andReturn(messageId);
+
+		URI uri = new URI("http://example.com/business/client1");
+		expect(senderMock.supports(eq(uri), eq(UriSource.REMOTE))).andReturn(true);
+
+		replay(strategyMock, senderMock);
+
+		assertThat(interceptor.handleResponse(context, null)).isTrue();
+
+		// an interceptor ordered before WS-Addressing failed while processing the response, so the response has not
+		// been secured: it must not be sent out-of-band
+		interceptor.afterCompletion(context, null, new IllegalStateException("response processing failed"));
+		assertThat(context.getResponse()).isSameAs(response);
+		verify(strategyMock, senderMock);
 	}
 
 	@Test
@@ -292,9 +391,14 @@ public abstract class AbstractAddressingInterceptorTestCase extends AbstractWsAd
 
 		boolean result = interceptor.handleResponse(context, null);
 
-		assertThat(result).isFalse();
+		// the response falls back to in-band, and is processed by the rest of the response interceptor chain
+		assertThat(result).isTrue();
 		assertThat(connections).isEmpty();
 		assertThat(context.hasResponse()).isTrue();
+		assertThat(context.getResponse()).isSameAs(response);
+
+		interceptor.afterCompletion(context, null, null);
+		assertThat(connections).isEmpty();
 		assertThat(context.getResponse()).isSameAs(response);
 
 		verify(strategyMock);
@@ -321,9 +425,13 @@ public abstract class AbstractAddressingInterceptorTestCase extends AbstractWsAd
 
 		boolean result = interceptor.handleResponse(context, null);
 
-		assertThat(result).isFalse();
+		assertThat(result).isTrue();
 		assertThat(legacySender.connections).isEmpty();
 		assertThat(context.hasResponse()).isTrue();
+		assertThat(context.getResponse()).isSameAs(response);
+
+		interceptor.afterCompletion(context, null, null);
+		assertThat(legacySender.connections).isEmpty();
 		assertThat(context.getResponse()).isSameAs(response);
 
 		verify(strategyMock);
@@ -351,9 +459,13 @@ public abstract class AbstractAddressingInterceptorTestCase extends AbstractWsAd
 
 		boolean result = interceptor.handleFault(context, null);
 
-		assertThat(result).isFalse();
+		assertThat(result).isTrue();
 		assertThat(legacySender.connections).isEmpty();
 		assertThat(context.hasResponse()).isTrue();
+		assertThat(context.getResponse()).isSameAs(response);
+
+		interceptor.afterCompletion(context, null, null);
+		assertThat(legacySender.connections).isEmpty();
 		assertThat(context.getResponse()).isSameAs(response);
 
 		verify(strategyMock);
@@ -382,9 +494,13 @@ public abstract class AbstractAddressingInterceptorTestCase extends AbstractWsAd
 
 		boolean result = interceptor.handleResponse(context, null);
 
-		assertThat(result).isFalse();
+		assertThat(result).isTrue();
 		assertThat(legacySender.connections).isEmpty();
 		assertThat(context.hasResponse()).isTrue();
+		assertThat(context.getResponse()).isSameAs(response);
+
+		interceptor.afterCompletion(context, null, null);
+		assertThat(legacySender.connections).isEmpty();
 		assertThat(context.getResponse()).isSameAs(response);
 
 		verify(strategyMock);
@@ -434,7 +550,12 @@ public abstract class AbstractAddressingInterceptorTestCase extends AbstractWsAd
 
 		boolean result = interceptor.handleResponse(context, null);
 
-		assertThat(result).isFalse();
+		assertThat(result).isTrue();
+		assertThat(uriSources).containsExactly(UriSource.REMOTE);
+		assertThat(connections).isEmpty();
+		assertThat(context.hasResponse()).isTrue();
+
+		interceptor.afterCompletion(context, null, null);
 		assertThat(uriSources).containsExactly(UriSource.REMOTE);
 		assertThat(connections).containsExactly(new URI("http://example.com/business/client1"));
 		assertThat(context.hasResponse()).isFalse();

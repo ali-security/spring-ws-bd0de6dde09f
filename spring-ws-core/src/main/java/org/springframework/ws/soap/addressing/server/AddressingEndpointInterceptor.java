@@ -67,6 +67,8 @@ class AddressingEndpointInterceptor implements SoapEndpointInterceptor, Ordered 
 
 	private URI faultAction;
 
+	private Runnable outOfBandReply;
+
 	AddressingEndpointInterceptor(AddressingVersion version, MessageIdStrategy messageIdStrategy,
 			WebServiceMessageSender[] messageSenders, URI replyAction, URI faultAction) {
 		Assert.notNull(version, "version must not be null");
@@ -121,10 +123,21 @@ class AddressingEndpointInterceptor implements SoapEndpointInterceptor, Ordered 
 		version.addAddressingHeaders(reply, replyMap);
 		if (handleAnonymousAddress(messageContext, replyEpr)) {
 			return true;
-		} else {
-			sendOutOfBand(messageContext, replyEpr);
-			return false;
 		}
+		WebServiceMessageSender sender = findSupportingSender(replyEpr.getAddress());
+		if (sender != null) {
+			// Send the non-anonymous reply out-of-band over a separate connection, once
+			// the full response interceptor chain has run.
+			this.outOfBandReply = () -> sendOutOfBand(messageContext, replyEpr, sender);
+			return true;
+		}
+		if (logger.isWarnEnabled()) {
+			logger.warn("Could not send out-of-band response to [" + replyEpr.getAddress()
+					+ "]: no configured WebServiceMessageSender accepts it. A sender supporting this transport "
+					+ "must be configured with a DestinationPolicy that allows this destination.");
+		}
+		// Fall back to an in-band reply, which the rest of the response interceptor chain still processes.
+		return true;
 	}
 
 	private boolean handleNoneAddress(MessageContext messageContext, EndpointReference replyEpr) {
@@ -150,29 +163,32 @@ class AddressingEndpointInterceptor implements SoapEndpointInterceptor, Ordered 
 		return false;
 	}
 
-	private void sendOutOfBand(MessageContext messageContext, EndpointReference replyEpr) throws IOException {
+	private WebServiceMessageSender findSupportingSender(URI address) {
+		for (WebServiceMessageSender messageSender : messageSenders) {
+			if (acceptsRemoteDestination(messageSender, address)) {
+				return messageSender;
+			}
+		}
+		return null;
+	}
+
+	private void sendOutOfBand(MessageContext messageContext, EndpointReference replyEpr,
+			WebServiceMessageSender messageSender) {
+		if (!messageContext.hasResponse()) {
+			return;
+		}
 		if (logger.isDebugEnabled()) {
 			logger.debug("Request [" + messageContext.getRequest() + "] has [" + replyEpr
 					+ "] reply address; sending out-of-band reply [" + messageContext.getResponse() + "]");
 		}
-
-		URI address = replyEpr.getAddress();
-		boolean supported = false;
-		for (WebServiceMessageSender messageSender : messageSenders) {
-			if (acceptsRemoteDestination(messageSender, address)) {
-				supported = true;
-				try (WebServiceConnection connection = messageSender.createConnection(address)) {
-					connection.send(messageContext.getResponse());
-					break;
-				} finally {
-					messageContext.clearResponse();
-				}
+		try (WebServiceConnection connection = messageSender.createConnection(replyEpr.getAddress())) {
+			connection.send(messageContext.getResponse());
+		} catch (IOException ex) {
+			if (logger.isWarnEnabled()) {
+				logger.warn("Could not send out-of-band reply to [" + replyEpr.getAddress() + "]", ex);
 			}
-		}
-		if (!supported && logger.isWarnEnabled()) {
-			logger.warn("Could not send out-of-band response to [" + replyEpr.getAddress()
-					+ "]: no configured WebServiceMessageSender accepts it. A sender supporting this transport "
-					+ "must be configured with a DestinationPolicy that allows this destination.");
+		} finally {
+			messageContext.clearResponse();
 		}
 	}
 
@@ -225,7 +241,14 @@ class AddressingEndpointInterceptor implements SoapEndpointInterceptor, Ordered 
 	}
 
 	@Override
-	public void afterCompletion(MessageContext messageContext, Object endpoint, Exception ex) {}
+	public void afterCompletion(MessageContext messageContext, Object endpoint, Exception ex) {
+		Runnable reply = this.outOfBandReply;
+		this.outOfBandReply = null;
+		// Do not send a reply whose response interceptor chain failed, as it might not have been secured.
+		if (reply != null && ex == null) {
+			reply.run();
+		}
+	}
 
 	@Override
 	public boolean understands(SoapHeaderElement header) {
