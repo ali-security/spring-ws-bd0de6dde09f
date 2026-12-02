@@ -90,7 +90,7 @@ public class PayloadValidatingInterceptorTest {
 		context = new DefaultMessageContext(invalidMessage, soap11Factory);
 
 		assertThatExceptionOfType(WebServiceClientException.class).isThrownBy(() -> interceptor.handleRequest(context))
-				.withMessageContaining("XML validation error on response");
+				.withMessageContaining("XML validation error on request");
 	}
 
 	@Test
@@ -101,7 +101,7 @@ public class PayloadValidatingInterceptorTest {
 		context = new DefaultMessageContext(request, new MockWebServiceMessageFactory());
 
 		assertThatExceptionOfType(WebServiceClientException.class).isThrownBy(() -> interceptor.handleRequest(context))
-				.withMessageContaining("XML validation error on response");
+				.withMessageContaining("XML validation error on request");
 	}
 
 	@Test
@@ -124,9 +124,8 @@ public class PayloadValidatingInterceptorTest {
 		MockWebServiceMessage response = (MockWebServiceMessage) context.getResponse();
 		response.setPayload(new ClassPathResource(INVALID_MESSAGE, getClass()));
 
-		boolean result = interceptor.handleResponse(context);
-
-		assertThat(result).isFalse();
+		assertThatExceptionOfType(WebServiceValidationException.class).isThrownBy(() -> interceptor.handleResponse(context))
+				.withMessageContaining("XML validation error on response");
 	}
 
 	@Test
@@ -191,7 +190,7 @@ public class PayloadValidatingInterceptorTest {
 		context = new DefaultMessageContext(request, new MockWebServiceMessageFactory());
 
 		assertThatExceptionOfType(WebServiceClientException.class).isThrownBy(() -> interceptor.handleRequest(context))
-				.withMessageContaining("XML validation error on response");
+				.withMessageContaining("XML validation error on request");
 	}
 
 	@Test
@@ -219,9 +218,9 @@ public class PayloadValidatingInterceptorTest {
 		context = new DefaultMessageContext(request, new MockWebServiceMessageFactory());
 		MockWebServiceMessage response = (MockWebServiceMessage) context.getResponse();
 		response.setPayload(new ClassPathResource(INVALID_MESSAGE, getClass()));
-		boolean result = interceptor.handleResponse(context);
 
-		assertThat(result).isFalse();
+		assertThatExceptionOfType(WebServiceValidationException.class).isThrownBy(() -> interceptor.handleResponse(context))
+				.withMessageContaining("XML validation error on response");
 	}
 
 	@Test

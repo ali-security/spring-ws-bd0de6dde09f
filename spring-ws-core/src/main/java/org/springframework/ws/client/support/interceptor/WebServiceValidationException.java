@@ -35,12 +35,24 @@ public class WebServiceValidationException extends WebServiceClientException {
 	 * Create a new instance of the {@code WebServiceValidationException} class.
 	 */
 	public WebServiceValidationException(SAXParseException[] validationErrors) {
-		super(createMessage(validationErrors));
+		this(ValidatedMessage.REQUEST, validationErrors);
+	}
+
+	/**
+	 * Create a new instance of the {@code WebServiceValidationException} class for validation errors found in the given
+	 * message.
+	 *
+	 * @param validatedMessage the message that failed validation
+	 * @param validationErrors the validation errors
+	 */
+	public WebServiceValidationException(ValidatedMessage validatedMessage, SAXParseException[] validationErrors) {
+		super(createMessage(validatedMessage, validationErrors));
 		this.validationErrors = validationErrors;
 	}
 
-	private static String createMessage(SAXParseException[] validationErrors) {
-		StringBuilder builder = new StringBuilder("XML validation error on response: ");
+	private static String createMessage(ValidatedMessage validatedMessage, SAXParseException[] validationErrors) {
+		StringBuilder builder = new StringBuilder("XML validation error on ");
+		builder.append(validatedMessage.description).append(": ");
 
 		for (SAXParseException validationError : validationErrors) {
 			builder.append(validationError.getMessage());
@@ -51,5 +63,28 @@ public class WebServiceValidationException extends WebServiceClientException {
 	/** Returns the validation errors. */
 	public SAXParseException[] getValidationErrors() {
 		return validationErrors;
+	}
+
+	/**
+	 * The message of an exchange that failed validation.
+	 */
+	public enum ValidatedMessage {
+
+		/**
+		 * The request that was about to be sent.
+		 */
+		REQUEST("request"),
+
+		/**
+		 * The response that was received.
+		 */
+		RESPONSE("response");
+
+		private final String description;
+
+		ValidatedMessage(String description) {
+			this.description = description;
+		}
+
 	}
 }
